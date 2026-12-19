@@ -116,7 +116,7 @@ type Credential struct {
 	// field.
 	PublicKey []byte `json:"publicKey" msg:"pk"`
 
-	// AttestationType is the attestation type as conveyed by the authenticator during the registration ceremonyl
+	// AttestationType is the attestation type as conveyed by the authenticator during the registration ceremony
 	// one of the values defined by [metadata.AuthenticatorAttestationType] ("basic_full", "basic_surrogate",
 	// "attca", "anonca", "ecdaa", "none"). Prior releases incorrectly stored the attestation FORMAT here; see the
 	// custom [Credential.UnmarshalJSON] for the backward-compatibility migration applied when decoding such
