@@ -161,7 +161,6 @@ var (
 
 var (
 	errDomainIsIPAddress        = errors.New("the value must be a domain and not an IP address")
-	errDomainNotADomain         = errors.New("the domain component must actually be a domain")
 	errDomainEmptyLabel         = errors.New("the domain must not contain an empty label")
 	errDomainLabelHyphen        = errors.New("the domain labels must not begin or end with a hyphen")
 	errDomainLabelTooLong       = errors.New("the domain labels must not exceed 63 characters")

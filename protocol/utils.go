@@ -266,9 +266,12 @@ func attestationCredentialPublicKey(credentialPublicKey any) (public crypto.Publ
 }
 
 // ValidateRPID performs non-exhaustive checks to ensure the string is most likely a domain string as
-// relying-party ID's are required to be. Effectively this is localhost or a domain of two or more labels. The
-// relying-party ID must not contain scheme, port, path, query, or fragment components, and must not be an IP
-// address: §5.4.2 defines it as a valid domain string, which an address literal is not, and a client rejects one.
+// relying-party ID's are required to be. The relying-party ID must not contain scheme, port, path, query, or fragment
+// components, and must not be an IP address: §5.4.2 defines it as a valid domain string, which an address literal is
+// not, and a client rejects one.
+//
+// A domain of a single label is accepted, as a valid domain string has no minimum number of labels and a client
+// accepts one which is equal to the host of the origin, i.e. localhost or the name of a host on a private network.
 //
 // No IDNA normalization is performed, so a value carrying non-ASCII characters is rejected rather than converted.
 // A Relying Party ID is hashed verbatim to compare against the rpIdHash an authenticator reports, while a client
@@ -370,10 +373,6 @@ func validateDomainString(value string) error {
 
 	if isNumericDomainLabel(labels[len(labels)-1]) {
 		return errDomainFinalLabelNumeric
-	}
-
-	if len(labels) == 1 && value != "localhost" {
-		return errDomainNotADomain
 	}
 
 	return nil

@@ -452,10 +452,11 @@ deferred to the client. It is now rejected where it is configured.
 - contains an uppercase letter (see below);
 - contains any character other than a letter, digit, hyphen, or underscore, such as `*`, `!`, `+`, or `~`;
 - has a final label which is entirely numeric;
-- exceeds 253 characters overall or 63 characters in any one label;
-- is a single label other than `localhost`.
+- exceeds 253 characters overall or 63 characters in any one label.
 
-An underscore is still accepted, as the URL standard does not forbid one in a domain.
+An underscore is still accepted, as the URL standard does not forbid one in a domain. A single label such as
+`localhost` or the name of a host on a private network is also accepted, as a valid domain string has no minimum number
+of labels.
 
 A Relying Party ID with an uppercase letter is rejected rather than lowercased. A client compares the ID it is handed
 with the lowercase host of the caller origin, and Chromium and Firefox do so byte for byte, so such an ID was refused
@@ -667,6 +668,16 @@ Hosts are now compared with ASCII case folding only. Unicode case folding previo
 sign (U+212A) in place of `K` match the same host spelled with `k`, which no client conveys. A client conveys the host
 of an internationalized domain in its ASCII form, so the origins you configure for one must use the A-label, such as
 `https://xn--bcher-kva.example` rather than `https://bücher.example`.
+
+### 2.14 An origin with the http scheme must be localhost
+
+`webauthn.New` and both `Begin` methods now return an error when `RPOrigins` contains an origin with the `http` scheme
+and a host other than localhost, i.e. `localhost` or a name which ends with `.localhost`. A client only exposes the Web
+Authentication API in a secure context, which an origin with the `http` scheme only is when the host is localhost, so
+such an origin could never match a ceremony performed by a browser. Remove the origin, or serve it with the `https`
+scheme and configure it as such.
+
+The origins in `RPTopOrigins` and `RPOpaqueOrigins` are not affected.
 
 ---
 

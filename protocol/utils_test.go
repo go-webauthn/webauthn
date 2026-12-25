@@ -37,6 +37,14 @@ func TestValidateRPID(t *testing.T) {
 			value: "localhost",
 		},
 		{
+			name:  "ValidRPIDSingleLabel",
+			value: "example",
+		},
+		{
+			name:  "ValidRPIDSingleLabelHyphen",
+			value: "example-host",
+		},
+		{
 			name:  "ValidRPIDSubdomain",
 			value: "sub.example.com",
 		},
@@ -155,11 +163,6 @@ func TestValidateRPID(t *testing.T) {
 			name:  "InvalidRPIDUsingIPv6Alt",
 			value: "::1",
 			err:   errDomainIsIPAddress.Error(),
-		},
-		{
-			name:  "InvalidRPIDNotDomain",
-			value: "example",
-			err:   errDomainNotADomain.Error(),
 		},
 		{
 			name:  "InvalidRPIDTrailingDot",
