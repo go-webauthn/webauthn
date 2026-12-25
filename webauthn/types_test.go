@@ -92,6 +92,13 @@ func TestNew(t *testing.T) {
 			},
 		},
 		{
+			name: "ShouldPassSingleLabelRPID",
+			config: &Config{
+				RPID:      "example",
+				RPOrigins: []string{"https://example"},
+			},
+		},
+		{
 			name: "ShouldFailBadRPID",
 			config: &Config{
 				RPID:      "%%&&",

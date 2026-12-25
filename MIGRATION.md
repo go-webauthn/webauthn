@@ -452,10 +452,11 @@ deferred to the client. It is now rejected where it is configured.
 - contains an uppercase letter (see below);
 - contains any character other than a letter, digit, hyphen, or underscore, such as `*`, `!`, `+`, or `~`;
 - has a final label which is entirely numeric;
-- exceeds 253 characters overall or 63 characters in any one label;
-- is a single label other than `localhost`.
+- exceeds 253 characters overall or 63 characters in any one label.
 
-An underscore is still accepted, as the URL standard does not forbid one in a domain.
+An underscore is still accepted, as the URL standard does not forbid one in a domain. A single label such as
+`localhost` or the name of a host on a private network is also accepted, as a valid domain string has no minimum number
+of labels.
 
 A Relying Party ID with an uppercase letter is rejected rather than lowercased. A client compares the ID it is handed
 with the lowercase host of the caller origin, and Chromium and Firefox do so byte for byte, so such an ID was refused
