@@ -1,0 +1,83 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>go-webauthn interop</title>
+</head>
+<body>
+<h1>go-webauthn interop</h1>
+<p><label>Username <input id="username" value="alice" autocomplete="username webauthn"></label></p>
+<p>
+  <button data-action="register">Register</button>
+  <button data-action="registerPasskey">Register passkey</button>
+  <button data-action="login">Login</button>
+  <button data-action="passkey">Passkey login</button>
+</p>
+<pre id="result"></pre>
+<script>
+// Each ceremony resolves to {stage, ok, error, result, extensions}, where the stage is the step which decided the outcome: "begin"
+// and "finish" are the Relying Party, "client" is the browser or authenticator. The mutate argument is merged into the
+// options JSON before the browser sees it, simulating a client which does not honour what the Relying Party asked for.
+async function post(path, body, session = '') {
+  try {
+    const res = await fetch(path, {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json', 'X-Interop-Session': session},
+      body: JSON.stringify(body),
+    });
+
+    return {ok: res.ok, body: await res.json(), session: res.headers.get('X-Interop-Session')};
+  } catch (e) {
+    return {ok: false, body: {error: String(e)}};
+  }
+}
+
+async function ceremony(kind, params, mutate, invoke) {
+  const query = '?' + new URLSearchParams(params);
+  const begin = await post('/' + kind + '/begin' + query, {});
+
+  if (!begin.ok) return {stage: 'begin', ok: false, error: begin.body.error};
+
+  let credential;
+
+  try {
+    credential = await invoke({...begin.body.publicKey, ...mutate});
+  } catch (e) {
+    return {stage: 'client', ok: false, error: e.name};
+  }
+
+  const response = credential.toJSON();
+  const finish = await post('/' + kind + '/finish' + query, response, begin.session);
+
+  return {
+    stage: 'finish',
+    ok: finish.ok,
+    error: finish.body.error,
+    result: finish.body,
+    extensions: response.clientExtensionResults,
+  };
+}
+
+const register = (username, mutate = {}, params = {}) => ceremony('register', {username, ...params}, mutate, (options) =>
+  navigator.credentials.create({publicKey: PublicKeyCredential.parseCreationOptionsFromJSON(options)}));
+
+const login = (username, mutate = {}) => ceremony('login', {username}, mutate, (options) =>
+  navigator.credentials.get({publicKey: PublicKeyCredential.parseRequestOptionsFromJSON(options)}));
+
+const passkey = (mutate = {}) => ceremony('passkey', {}, mutate, (options) =>
+  navigator.credentials.get({publicKey: PublicKeyCredential.parseRequestOptionsFromJSON(options)}));
+
+document.querySelectorAll('button').forEach((button) => button.addEventListener('click', async () => {
+  const username = document.getElementById('username').value;
+  const actions = {
+    register: () => register(username),
+    registerPasskey: () => register(username, {}, {residentKey: 'required'}),
+    login: () => login(username),
+    passkey: () => passkey(),
+  };
+
+  document.getElementById('result').textContent = JSON.stringify(await actions[button.dataset.action](), null, 2);
+}));
+</script>
+</body>
+</html>
