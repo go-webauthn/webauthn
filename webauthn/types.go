@@ -3,6 +3,8 @@ package webauthn
 import (
 	"errors"
 	"fmt"
+	"net/url"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -70,6 +72,9 @@ type Config struct {
 	//
 	// No IDNA normalization is performed, so the host of an internationalized domain must be configured as its A-label,
 	// i.e. "https://xn--bcher-kva.example" rather than "https://bücher.example", as that is the form a client conveys.
+	//
+	// An origin with the 'http' scheme is rejected by validation unless the host is localhost, i.e. 'localhost' or a
+	// name which ends with '.localhost', as a client only exposes the Web Authentication API in a secure context.
 	//
 	// See Also: [RPOpaqueOrigins].
 	RPOrigins []string
@@ -270,6 +275,10 @@ func (config *Config) validate() (err error) {
 		return err
 	}
 
+	if err = config.validateSecureOrigins(); err != nil {
+		return err
+	}
+
 	if config.RPTopOriginVerificationMode == protocol.TopOriginDefaultVerificationMode {
 		config.RPTopOriginVerificationMode = protocol.TopOriginExplicitVerificationMode
 	}
@@ -349,6 +358,36 @@ func (config *Config) validateOpaqueOrigins() (err error) {
 		if protocol.IsOpaqueOrigin(origin) {
 			return fmt.Errorf(errFmtOriginsNotRelatedValue, "RPTopOrigins", origin)
 		}
+	}
+
+	return nil
+}
+
+// validateSecureOrigins holds every origin of [Config.RPOrigins] which has the http scheme to a host of localhost, i.e.
+// 'localhost' or a name which ends with '.localhost'.
+//
+// A client only exposes the Web Authentication API in a secure context, which an origin with the http scheme only is
+// when the host is localhost, so any other origin with the http scheme could never match a ceremony. A loopback IP
+// address is also a secure context, but a Relying Party ID can never be an IP address, so it's not excepted.
+//
+// An opaque origin has no scheme and host to validate, so it's not validated here.
+func (config *Config) validateSecureOrigins() (err error) {
+	for _, origin := range config.RPOrigins {
+		if protocol.IsOpaqueOrigin(origin) {
+			continue
+		}
+
+		var uri *url.URL
+
+		if uri, err = url.Parse(origin); err != nil || !strings.EqualFold(uri.Scheme, "http") {
+			continue
+		}
+
+		if host := strings.TrimSuffix(strings.ToLower(uri.Hostname()), "."); host == "localhost" || strings.HasSuffix(host, ".localhost") {
+			continue
+		}
+
+		return fmt.Errorf(errFmtOriginsNotSecure, origin)
 	}
 
 	return nil

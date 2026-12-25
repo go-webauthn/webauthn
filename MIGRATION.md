@@ -669,6 +669,16 @@ sign (U+212A) in place of `K` match the same host spelled with `k`, which no cli
 of an internationalized domain in its ASCII form, so the origins you configure for one must use the A-label, such as
 `https://xn--bcher-kva.example` rather than `https://bücher.example`.
 
+### 2.14 An origin with the http scheme must be localhost
+
+`webauthn.New` and both `Begin` methods now return an error when `RPOrigins` contains an origin with the `http` scheme
+and a host other than localhost, i.e. `localhost` or a name which ends with `.localhost`. A client only exposes the Web
+Authentication API in a secure context, which an origin with the `http` scheme only is when the host is localhost, so
+such an origin could never match a ceremony performed by a browser. Remove the origin, or serve it with the `https`
+scheme and configure it as such.
+
+The origins in `RPTopOrigins` and `RPOpaqueOrigins` are not affected.
+
 ---
 
 ## 3. Stored data

@@ -824,6 +824,125 @@ func TestConfig_Validate_OpaqueOrigins(t *testing.T) {
 	}
 }
 
+func TestConfig_Validate_SecureOrigins(t *testing.T) {
+	testCases := []struct {
+		name     string
+		rpid     string
+		have     []string
+		expected string
+	}{
+		{
+			name: "ShouldPassSecureOrigin",
+			rpid: "example.com",
+			have: []string{"https://example.com"},
+		},
+		{
+			name: "ShouldPassSecureOriginWithPort",
+			rpid: "example.com",
+			have: []string{"https://example.com:8443"},
+		},
+		{
+			name: "ShouldPassSecureSingleLabelOrigin",
+			rpid: "example",
+			have: []string{"https://example"},
+		},
+		{
+			name: "ShouldPassLocalhost",
+			rpid: "localhost",
+			have: []string{"http://localhost"},
+		},
+		{
+			name: "ShouldPassLocalhostWithPort",
+			rpid: "localhost",
+			have: []string{"http://localhost:8080"},
+		},
+		{
+			name: "ShouldPassLocalhostUppercase",
+			rpid: "localhost",
+			have: []string{"HTTP://LOCALHOST:8080"},
+		},
+		{
+			name: "ShouldPassLocalhostTrailingDot",
+			rpid: "localhost",
+			have: []string{"http://localhost."},
+		},
+		{
+			name: "ShouldPassLocalhostSubdomain",
+			rpid: "localhost",
+			have: []string{"http://app.localhost:8080"},
+		},
+		{
+			name: "ShouldPassOpaqueOrigin",
+			rpid: "example.com",
+			have: []string{"https://example.com", "android:apk-key-hash:2jmj7l5rSw0yVb-vlWAYkK-YBwk"},
+		},
+		{
+			name:     "ShouldFailInsecureOrigin",
+			rpid:     "example.com",
+			have:     []string{"http://example.com"},
+			expected: "error occurred validating the configuration: the 'RPOrigins' field must only contain origins with the 'https' scheme unless the host is localhost but the value 'http://example.com' has the 'http' scheme",
+		},
+		{
+			name:     "ShouldFailInsecureOriginWithPort",
+			rpid:     "example.com",
+			have:     []string{"http://sub.example.com:8080"},
+			expected: "error occurred validating the configuration: the 'RPOrigins' field must only contain origins with the 'https' scheme unless the host is localhost but the value 'http://sub.example.com:8080' has the 'http' scheme",
+		},
+		{
+			name:     "ShouldFailInsecureOriginUppercaseScheme",
+			rpid:     "example.com",
+			have:     []string{"HTTP://example.com"},
+			expected: "error occurred validating the configuration: the 'RPOrigins' field must only contain origins with the 'https' scheme unless the host is localhost but the value 'HTTP://example.com' has the 'http' scheme",
+		},
+		{
+			name:     "ShouldFailInsecureSingleLabelOrigin",
+			rpid:     "example",
+			have:     []string{"http://example"},
+			expected: "error occurred validating the configuration: the 'RPOrigins' field must only contain origins with the 'https' scheme unless the host is localhost but the value 'http://example' has the 'http' scheme",
+		},
+		{
+			name:     "ShouldFailInsecureOriginAfterSecureOrigin",
+			rpid:     "example.com",
+			have:     []string{"https://example.com", "http://example.com"},
+			expected: "error occurred validating the configuration: the 'RPOrigins' field must only contain origins with the 'https' scheme unless the host is localhost but the value 'http://example.com' has the 'http' scheme",
+		},
+		{
+			name:     "ShouldFailInsecureOriginResemblingLocalhost",
+			rpid:     "example.com",
+			have:     []string{"http://localhost.example.com"},
+			expected: "error occurred validating the configuration: the 'RPOrigins' field must only contain origins with the 'https' scheme unless the host is localhost but the value 'http://localhost.example.com' has the 'http' scheme",
+		},
+		{
+			name:     "ShouldFailInsecureOriginEndingWithLocalhost",
+			rpid:     "notlocalhost",
+			have:     []string{"http://notlocalhost"},
+			expected: "error occurred validating the configuration: the 'RPOrigins' field must only contain origins with the 'https' scheme unless the host is localhost but the value 'http://notlocalhost' has the 'http' scheme",
+		},
+		{
+			name:     "ShouldFailInsecureLoopbackAddress",
+			rpid:     "localhost",
+			have:     []string{"http://127.0.0.1:8080"},
+			expected: "error occurred validating the configuration: the 'RPOrigins' field must only contain origins with the 'https' scheme unless the host is localhost but the value 'http://127.0.0.1:8080' has the 'http' scheme",
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			w, err := New(&Config{RPID: tc.rpid, RPOrigins: tc.have})
+
+			if tc.expected == "" {
+				require.NoError(t, err)
+				assert.NotNil(t, w)
+
+				return
+			}
+
+			assert.Nil(t, w)
+			assert.EqualError(t, err, tc.expected)
+		})
+	}
+}
+
 func TestConfig_Validate_DefaultsRPTopOriginVerificationModeToExplicit(t *testing.T) {
 	testCases := []struct {
 		name   string

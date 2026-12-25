@@ -12,6 +12,7 @@ const (
 	errFmtOriginsNotRelatedValue = "when the 'RPOpaqueOrigins' field is configured the '%s' field must only contain origins a Related Origin Requests document can declare but the value '%s' is opaque"
 	errFmtOriginsNotOpaqueValue  = "the 'RPOpaqueOrigins' field must only contain opaque origins but the value '%s' is not opaque; it belongs in the 'RPOrigins' field"
 	errFmtOriginsOpaqueUnknown   = "the 'RPOpaqueOrigins' field must only contain opaque origins a client conveys, i.e. one prefixed with %s, but the value '%s' is not one of them"
+	errFmtOriginsNotSecure       = "the 'RPOrigins' field must only contain origins with the 'https' scheme unless the host is localhost but the value '%s' has the 'http' scheme"
 
 	errFmtTimeoutNegative       = "field '%s' must not be negative but it is %s"
 	errFmtTimeoutSubMillisecond = "field '%s' must be at least a millisecond as the timeout is sent to the client in milliseconds but it is %s"
