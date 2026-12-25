@@ -35,17 +35,24 @@ func (j *ConveniencePayloadJSON) UnmarshalJSON(data []byte) (err error) {
 		return err
 	}
 
-	number, ok := raw[conveniencePayloadKeyNumber]
+	value, ok := raw[conveniencePayloadKeyNumber]
 	if !ok {
 		return fmt.Errorf("error decoding convenience metadata payload: the '%s' member is missing", conveniencePayloadKeyNumber)
 	}
 
-	payload := ConveniencePayloadJSON{
-		Entries: make(map[string]ConvenienceDetailsJSON, len(raw)-1),
+	var number *int
+
+	if err = json.Unmarshal(value, &number); err != nil {
+		return fmt.Errorf("error decoding convenience metadata payload: error decoding the '%s' member: %w", conveniencePayloadKeyNumber, err)
 	}
 
-	if err = json.Unmarshal(number, &payload.Number); err != nil {
-		return fmt.Errorf("error decoding convenience metadata payload: error decoding the '%s' member: %w", conveniencePayloadKeyNumber, err)
+	if number == nil {
+		return fmt.Errorf("error decoding convenience metadata payload: the '%s' member must not be null", conveniencePayloadKeyNumber)
+	}
+
+	payload := ConveniencePayloadJSON{
+		Number:  *number,
+		Entries: make(map[string]ConvenienceDetailsJSON, len(raw)-1),
 	}
 
 	for key, value := range raw {

@@ -53,6 +53,11 @@ func TestConveniencePayloadJSONUnmarshalJSON(t *testing.T) {
 			err:  "error decoding convenience metadata payload: the 'no' member is missing",
 		},
 		{
+			name: "ShouldFailNullNumber",
+			have: `{"no":null}`,
+			err:  "error decoding convenience metadata payload: the 'no' member must not be null",
+		},
+		{
 			name: "ShouldFailInvalidNumber",
 			have: `{"no":"abc"}`,
 			err:  "error decoding convenience metadata payload: error decoding the 'no' member: json: cannot unmarshal string into Go value of type int",
