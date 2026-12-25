@@ -2,7 +2,9 @@ package webauthn
 
 import "github.com/go-webauthn/webauthn/protocol"
 
-// WithCredentialParameters adjusts the credential parameters in the registration options.
+// WithCredentialParameters adjusts the credential parameters in the registration options. At least one parameter must
+// be provided, as a client given none falls back to algorithms of its own choosing which the ceremony would then be
+// unable to complete with; [WebAuthn.BeginRegistration] returns an error when the parameters are empty.
 //
 // Specification: §5.4. Parameters for Credential Generation (https://www.w3.org/TR/webauthn/#dom-publickeycredentialcreationoptions-pubkeycredparams)
 func WithCredentialParameters(credentialParams []protocol.CredentialParameter) RegistrationOption {
@@ -129,6 +131,9 @@ func WithRegistrationRelyingPartyID(id string) RegistrationOption {
 // response and so can't be known when the ceremony begins; those configured in [Config.RPOpaqueOrigins] remain
 // acceptable while a ceremony is bound, as a Relying Party which accepts native clients cannot tell them apart from
 // browser clients in advance.
+//
+// As with [Config.RPOrigins] the origin is reduced to its scheme and host, so a value such as 'https://example.com/' is
+// accepted and bound as 'https://example.com', which is the value [SessionData.Origin] records.
 //
 // The binding covers the ceremony origin only. A topOrigin is verified against [Config.RPTopOrigins] under the
 // configured [protocol.TopOriginVerificationMode] as usual.

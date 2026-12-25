@@ -28,8 +28,14 @@ func (webauthn *WebAuthn) BeginRegistration(user User, opts ...RegistrationOptio
 // BeginMediatedRegistration is similar to [WebAuthn.BeginRegistration] however it also allows specifying a credential
 // mediation requirement.
 func (webauthn *WebAuthn) BeginMediatedRegistration(user User, mediation protocol.CredentialMediationRequirement, opts ...RegistrationOption) (creation *protocol.CredentialCreation, session *SessionData, err error) {
-	if err = webauthn.Config.validate(); err != nil {
-		return nil, nil, fmt.Errorf(errFmtConfigValidate, err)
+	var config *Config
+
+	if config, err = webauthn.config(); err != nil {
+		return nil, nil, err
+	}
+
+	if isNil(user) {
+		return nil, nil, protocol.ErrBadRequest.WithDetails("User is nil")
 	}
 
 	var (
@@ -41,7 +47,7 @@ func (webauthn *WebAuthn) BeginMediatedRegistration(user User, mediation protoco
 		return nil, nil, err
 	}
 
-	if webauthn.Config.EncodeUserIDAsString {
+	if config.EncodeUserIDAsString {
 		entityUserID = string(user.WebAuthnID())
 	} else {
 		entityUserID = protocol.URLEncodedBase64(user.WebAuthnID())
@@ -56,9 +62,9 @@ func (webauthn *WebAuthn) BeginMediatedRegistration(user User, mediation protoco
 	}
 
 	entityRelyingParty := protocol.RelyingPartyEntity{
-		ID: webauthn.Config.RPID,
+		ID: config.RPID,
 		CredentialEntity: protocol.CredentialEntity{
-			Name: webauthn.Config.RPDisplayName,
+			Name: config.RPDisplayName,
 		},
 	}
 
@@ -70,8 +76,8 @@ func (webauthn *WebAuthn) BeginMediatedRegistration(user User, mediation protoco
 			User:                   entityUser,
 			Challenge:              challenge,
 			Parameters:             credentialParams,
-			AuthenticatorSelection: webauthn.Config.AuthenticatorSelection,
-			Attestation:            webauthn.Config.AttestationPreference,
+			AuthenticatorSelection: config.AuthenticatorSelection,
+			Attestation:            config.AttestationPreference,
 		},
 		Mediation: mediation,
 	}
@@ -92,14 +98,22 @@ func (webauthn *WebAuthn) BeginMediatedRegistration(user User, mediation protoco
 		return nil, nil, fmt.Errorf("error generating credential creation: the relying party display name must be provided via the configuration or a functional option for a creation")
 	}
 
+	if len(creation.Response.Parameters) == 0 {
+		return nil, nil, fmt.Errorf("error generating credential creation: at least one credential parameter must be provided")
+	}
+
 	if len(creation.Response.Origin) != 0 {
-		if err = validateCeremonyOrigin(creation.Response.Origin, webauthn.Config.RPOrigins); err != nil {
+		if creation.Response.Origin, err = validateCeremonyOrigin(creation.Response.Origin, config.RPOrigins); err != nil {
 			return nil, nil, fmt.Errorf("error generating credential creation: %w", err)
 		}
 	}
 
 	if len(creation.Response.Challenge) < protocol.MinimumChallengeLength {
 		return nil, nil, fmt.Errorf("error generating credential creation: the challenge must be at least 16 bytes")
+	}
+
+	if err = creation.Response.ValidateExtensions(); err != nil {
+		return nil, nil, fmt.Errorf("error generating credential creation: %w", err)
 	}
 
 	// The user handle is validated after the options have been applied because a [RegistrationOption] receives the
@@ -110,12 +124,16 @@ func (webauthn *WebAuthn) BeginMediatedRegistration(user User, mediation protoco
 		return nil, nil, fmt.Errorf("error generating credential creation: %w", err)
 	}
 
+	if err = validateCeremonyTimeout(creation.Response.Timeout); err != nil {
+		return nil, nil, fmt.Errorf("error generating credential creation: %w", err)
+	}
+
 	if creation.Response.Timeout == 0 {
 		switch creation.Response.AuthenticatorSelection.UserVerification {
 		case protocol.VerificationDiscouraged:
-			creation.Response.Timeout = int(webauthn.Config.Timeouts.Registration.TimeoutUVD.Milliseconds())
+			creation.Response.Timeout = int(config.Timeouts.Registration.TimeoutUVD.Milliseconds())
 		default:
-			creation.Response.Timeout = int(webauthn.Config.Timeouts.Registration.Timeout.Milliseconds())
+			creation.Response.Timeout = int(config.Timeouts.Registration.Timeout.Milliseconds())
 		}
 	}
 
@@ -132,7 +150,7 @@ func (webauthn *WebAuthn) BeginMediatedRegistration(user User, mediation protoco
 		Mediation:        creation.Mediation,
 	}
 
-	if webauthn.Config.Timeouts.Registration.Enforce {
+	if config.Timeouts.Registration.Enforce {
 		session.Expires = time.Now().Add(time.Millisecond * time.Duration(creation.Response.Timeout))
 	}
 
@@ -188,6 +206,16 @@ func (webauthn *WebAuthn) FinishRegistration(user User, session SessionData, req
 // If you wish to skip performing the step required to parse the [*protocol.ParsedCredentialCreationData] and
 // you're using net/http then you can use [WebAuthn.FinishRegistration] instead.
 func (webauthn *WebAuthn) CreateCredential(user User, session SessionData, parsedResponse *protocol.ParsedCredentialCreationData) (credential *Credential, err error) {
+	var config *Config
+
+	if config, err = webauthn.config(); err != nil {
+		return nil, err
+	}
+
+	if isNil(user) {
+		return nil, protocol.ErrBadRequest.WithDetails("User is nil")
+	}
+
 	if !bytes.Equal(user.WebAuthnID(), session.UserID) {
 		return nil, protocol.ErrBadRequest.WithDetails("ID mismatch for User and Session")
 	}
@@ -200,12 +228,16 @@ func (webauthn *WebAuthn) CreateCredential(user User, session SessionData, parse
 		return nil, err
 	}
 
+	if parsedResponse == nil {
+		return nil, protocol.ErrBadRequest.WithDetails("Parsed response is nil")
+	}
+
 	shouldVerifyUser := session.UserVerification == protocol.VerificationRequired
 	shouldVerifyUserPresence := session.Mediation != protocol.MediationConditional
 
 	var clientDataHash []byte
 
-	if clientDataHash, err = parsedResponse.Verify(session.Challenge, session.GetRelyingPartyID(webauthn.Config.RPID), session.GetOrigins(webauthn.Config.RPOrigins), webauthn.Config.RPOpaqueOrigins, webauthn.Config.RPTopOrigins, webauthn.Config.RPTopOriginVerificationMode, webauthn.Config.RPAllowCrossOrigin, shouldVerifyUser, shouldVerifyUserPresence, webauthn.Config.MDS, session.CredParams, webauthn.Config.Attestation, webauthn.Config.Signature); err != nil {
+	if clientDataHash, err = parsedResponse.Verify(session.Challenge, session.GetRelyingPartyID(config.RPID), session.GetOrigins(config.RPOrigins), config.RPOpaqueOrigins, config.RPTopOrigins, config.RPTopOriginVerificationMode, config.RPAllowCrossOrigin, shouldVerifyUser, shouldVerifyUserPresence, config.MDS, session.CredParams, config.Attestation, config.Signature); err != nil {
 		return nil, err
 	}
 
@@ -214,7 +246,7 @@ func (webauthn *WebAuthn) CreateCredential(user User, session SessionData, parse
 		return nil, protocol.ErrBadRequest.WithDetails("Backup State Flag is true but Backup Eligible flag is false which is invalid")
 	}
 
-	if err = parsedResponse.ClientExtensionResults.Verify(session.Extensions, protocol.CreateCeremony, webauthn.Config.ExtensionsUnsolicitedOutputPolicy); err != nil {
+	if err = parsedResponse.ClientExtensionResults.Verify(session.Extensions, protocol.CreateCeremony, config.ExtensionsUnsolicitedOutputPolicy); err != nil {
 		return nil, err
 	}
 
@@ -226,7 +258,13 @@ func (webauthn *WebAuthn) CreateCredential(user User, session SessionData, parse
 		return nil, err
 	}
 
-	if err = ValidateFilteredCredential(credential, webauthn.Config.Filtering); err != nil {
+	// An authenticator which does not support credBlob ignores it rather than reporting that it did not store the
+	// blob, so for a requested blob the absence of an outcome is recorded as not stored.
+	if session.Extensions.CredBlob && credential.Extensions.CredBlobSet == nil {
+		credential.Extensions.CredBlobSet = ptr(false)
+	}
+
+	if err = ValidateFilteredCredential(credential, config.Filtering); err != nil {
 		return nil, err
 	}
 
@@ -239,7 +277,9 @@ func (webauthn *WebAuthn) CreateCredential(user User, session SessionData, parse
 // as "no filtering" and the function returns nil.
 //
 // The zero AAGUID ([uuid.Nil]) is never excluded by the permitted list, preserving the documented
-// [FilteringConfig] contract for authenticators that report no AAGUID.
+// [FilteringConfig] contract for authenticators that report no AAGUID. A credential with an empty AAGUID is treated
+// as having the zero AAGUID. The FIDO U2F attestation signature does not cover the AAGUID, so a credential with the
+// fido-u2f attestation format is also treated as having the zero AAGUID regardless of the AAGUID it reported.
 //
 // This function is invoked automatically by [WebAuthn.CreateCredential] using the [Config.Filtering] value;
 // relying parties may also call it directly (e.g. to pre-validate a credential before persistence) with any
@@ -261,8 +301,14 @@ func ValidateFilteredCredential(credential *Credential, filtering *FilteringConf
 
 	var aaguid uuid.UUID
 
-	if err = aaguid.UnmarshalBinary(credential.Authenticator.AAGUID); err != nil {
-		return protocol.ErrBadRequest.WithInfo("The AAGUID of the credential is not a valid UUID")
+	if len(credential.Authenticator.AAGUID) != 0 {
+		if err = aaguid.UnmarshalBinary(credential.Authenticator.AAGUID); err != nil {
+			return protocol.ErrBadRequest.WithInfo("The AAGUID of the credential is not a valid UUID")
+		}
+	}
+
+	if protocol.AttestationFormat(credential.AttestationFormat) == protocol.AttestationFormatFIDOUniversalSecondFactor {
+		aaguid = uuid.Nil
 	}
 
 	if len(filtering.PermittedAAGUIDs) != 0 {

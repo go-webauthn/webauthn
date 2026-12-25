@@ -3,7 +3,6 @@ package protocol
 import (
 	"context"
 	"crypto/sha256"
-	"encoding/json"
 	"errors"
 	"fmt"
 
@@ -99,7 +98,7 @@ type AttestationObject struct {
 // compound format. Which of the two applies is determined by the fmt member of the same map, so the statement cannot
 // be decoded until the rest of the object has been.
 type attestationObjectEncoded struct {
-	RawAuthData  []byte                  `json:"authData"`
+	RawAuthData  webauthncbor.RawMessage `json:"authData"`
 	Format       string                  `json:"fmt"`
 	AttStatement webauthncbor.RawMessage `json:"attStmt,omitempty"`
 }
@@ -130,7 +129,21 @@ func (a *AttestationObject) UnmarshalCBOR(data []byte) (err error) {
 		return err
 	}
 
-	*a = AttestationObject{RawAuthData: encoded.RawAuthData, Format: encoded.Format}
+	var authData []byte
+
+	// The authenticator data is deferred so that its type can be checked, as the decoder would otherwise accept an
+	// array of integers for it.
+	if len(encoded.RawAuthData) != 0 {
+		if !webauthncbor.IsByteString(encoded.RawAuthData) {
+			return fmt.Errorf("cbor: attestation object member authData is not a byte string")
+		}
+
+		if err = webauthncbor.Unmarshal(encoded.RawAuthData, &authData); err != nil {
+			return err
+		}
+	}
+
+	*a = AttestationObject{RawAuthData: authData, Format: encoded.Format}
 
 	if len(encoded.AttStatement) == 0 {
 		return nil
@@ -172,7 +185,7 @@ func RegisterAttestationFormat(format AttestationFormat, handler attestationForm
 func (ccr *AuthenticatorAttestationResponse) Parse() (p *ParsedAttestationResponse, err error) {
 	p = &ParsedAttestationResponse{}
 
-	if err = json.Unmarshal(ccr.ClientDataJSON, &p.CollectedClientData); err != nil {
+	if err = parseCollectedClientData(ccr.ClientDataJSON, &p.CollectedClientData); err != nil {
 		return nil, ErrParsingData.WithInfo(err.Error()).WithError(err)
 	}
 
@@ -236,7 +249,16 @@ func (a *AttestationObject) Verify(relyingPartyID string, clientDataHash []byte,
 
 	// The credential public key must be a valid COSE_Key for its declared key type and algorithm, as not every
 	// attestation statement format parses it, and a credential whose key cannot be parsed can never be used.
-	if _, err = webauthncose.ParsePublicKey(a.AuthData.AttData.CredentialPublicKey); err != nil {
+	var key any
+
+	if key, err = webauthncose.ParsePublicKey(a.AuthData.AttData.CredentialPublicKey); err != nil {
+		return ErrAttestationFormat.WithDetails("Error parsing the credential public key").WithInfo(fmt.Sprintf("Error occurred parsing the credential public key: %+v", err)).WithError(err)
+	}
+
+	// RFC 8230 §4 requires the RSA modulus and exponent to use the minimum number of octets needed to represent their
+	// value. This is only enforced when the credential is registered, so a key stored before it was enforced can
+	// still be used to authenticate.
+	if err = validateCredentialPublicKeyEncoding(key); err != nil {
 		return ErrAttestationFormat.WithDetails("Error parsing the credential public key").WithInfo(fmt.Sprintf("Error occurred parsing the credential public key: %+v", err)).WithError(err)
 	}
 
@@ -293,7 +315,11 @@ func (a *AttestationObject) VerifyAttestation(clientDataHash []byte, mds metadat
 		var e *Error
 
 		if errors.As(err, &e) {
-			return e.WithInfo(attestationType)
+			if e.DevInfo == "" && attestationType != "" {
+				return e.WithInfo(attestationType)
+			}
+
+			return e
 		}
 
 		return ErrInvalidAttestation.WithDetails(err.Error()).WithInfo(attestationType).WithError(err)
@@ -311,8 +337,29 @@ func (a *AttestationObject) VerifyAttestation(clientDataHash []byte, mds metadat
 		return nil
 	}
 
-	if e := ValidateMetadataWithAuthenticatorData(context.Background(), mds, aaguid, a.Type, a.Format, x5cs, &a.AuthData); e != nil {
+	// The status of a compound attestation is not validated again here as each of its sub-statements was validated
+	// with its own trust path, which a compound attestation does not convey.
+	status := AttestationFormat(a.Format) != AttestationFormatCompound
+
+	if e := validateMetadata(context.Background(), mds, aaguid, a.Type, a.Format, x5cs, &a.AuthData, status); e != nil {
 		return ErrInvalidAttestation.WithInfo(fmt.Sprintf("Error occurred validating metadata during attestation validation: %+v", e)).WithDetails(e.DevInfo).WithError(e)
+	}
+
+	return nil
+}
+
+func validateCredentialPublicKeyEncoding(key any) error {
+	rsa, ok := key.(webauthncose.RSAPublicKeyData)
+	if !ok {
+		return nil
+	}
+
+	if len(rsa.Modulus) != 0 && rsa.Modulus[0] == 0 {
+		return webauthncose.ErrUnsupportedKey.WithDetails("RSA key modulus has a leading zero octet")
+	}
+
+	if len(rsa.Exponent) != 0 && rsa.Exponent[0] == 0 {
+		return webauthncose.ErrUnsupportedKey.WithDetails("RSA key exponent has a leading zero octet")
 	}
 
 	return nil

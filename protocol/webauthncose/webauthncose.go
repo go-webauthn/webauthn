@@ -16,7 +16,6 @@ import (
 
 	"github.com/google/go-tpm/tpm2"
 
-	"github.com/go-webauthn/x/crypto/secp256k1"
 	"github.com/go-webauthn/x/encoding/asn1"
 
 	"github.com/go-webauthn/webauthn/protocol/webauthncbor"
@@ -175,7 +174,7 @@ func (k *RSAPublicKeyData) Verify(data []byte, sig []byte) (valid bool, err erro
 
 	switch coseAlg {
 	case AlgPS256, AlgPS384, AlgPS512:
-		err = rsa.VerifyPSS(pubkey, hash, h.Sum(nil), sig, nil)
+		err = rsa.VerifyPSS(pubkey, hash, h.Sum(nil), sig, &rsa.PSSOptions{SaltLength: rsa.PSSSaltLengthEqualsHash, Hash: hash})
 
 		return err == nil, err
 	case AlgRS1, AlgRS256, AlgRS384, AlgRS512:
@@ -199,6 +198,10 @@ func ParsePublicKey(keyBytes []byte) (publicKey any, err error) {
 	case OctetKey:
 		var o OKPPublicKeyData
 
+		if err = validateKeyByteStrings(keyBytes, "OKP", -2); err != nil {
+			return nil, err
+		}
+
 		if err = webauthncbor.Unmarshal(keyBytes, &o); err != nil {
 			return nil, err
 		}
@@ -213,6 +216,10 @@ func ParsePublicKey(keyBytes []byte) (publicKey any, err error) {
 	case EllipticKey:
 		var e EC2PublicKeyData
 
+		if err = validateKeyByteStrings(keyBytes, "EC2", -2, -3); err != nil {
+			return nil, err
+		}
+
 		if err = webauthncbor.Unmarshal(keyBytes, &e); err != nil {
 			return nil, err
 		}
@@ -226,6 +233,10 @@ func ParsePublicKey(keyBytes []byte) (publicKey any, err error) {
 		return e, nil
 	case RSAKey:
 		var r RSAPublicKeyData
+
+		if err = validateKeyByteStrings(keyBytes, "RSA", -1, -2); err != nil {
+			return nil, err
+		}
 
 		if err = webauthncbor.Unmarshal(keyBytes, &r); err != nil {
 			return nil, err
@@ -359,8 +370,17 @@ func DisplayPublicKey(cpk []byte) string {
 	return string(pemBytes)
 }
 
+// TPMCurveID returns the TPM_ECC_CURVE identifier of the curve the key is on. A key which does not carry the crv
+// parameter is on the curve its algorithm names, which is the case for the fully specified algorithms. It returns
+// TPM_ECC_NONE for a curve which has no such identifier, which a caller must not take to match a TPM key.
 func (k *EC2PublicKeyData) TPMCurveID() tpm2.TPMECCCurve {
-	switch COSEEllipticCurve(k.Curve) {
+	curve := COSEEllipticCurve(k.Curve)
+
+	if curve == EllipticCurveReserved {
+		curve = coseAlgorithmCurves[COSEAlgorithmIdentifier(k.Algorithm)].curve
+	}
+
+	switch curve {
 	case P256:
 		return tpm2.TPMECCNistP256 // TPM_ECC_NIST_P256.
 	case P384:
@@ -381,10 +401,7 @@ func ec2AlgCurve(coseAlg int64) elliptic.Curve {
 	case AlgES256, AlgESP256:
 		return elliptic.P256()
 	case AlgES256K:
-		// The adaptor is returned so a secp256k1 key is measured and represented like any other, but neither the
-		// point check nor the signature verification goes through this interface: both use the specialized
-		// implementation instead. See [validateEC2PublicKey] and [verifySecp256k1].
-		return secp256k1.S256() //nolint:staticcheck // The adaptor supplies the curve parameters and nothing else.
+		return secp256k1Curve()
 	default:
 		return nil
 	}
@@ -461,6 +478,30 @@ func validateKeyCurve(keyType string, algorithm, curve int64) error {
 	return ErrUnsupportedKey.WithDetails(fmt.Sprintf("%s key with algorithm %s must specify curve %s but it specified %s", keyType, alg, expected.curve, specified))
 }
 
+func validateKeyByteStrings(keyBytes []byte, keyType string, labels ...int64) error {
+	var members map[any]webauthncbor.RawMessage
+
+	if err := webauthncbor.Unmarshal(keyBytes, &members); err != nil {
+		return ErrUnsupportedKey
+	}
+
+	// The decoder accepts an array of integers for a byte slice, which is a second encoding of the same key and not
+	// one COSE defines. It leaves the parameter unset for a null as it does for an absent one, which is left to the
+	// validation of the key to reject.
+	for _, label := range labels {
+		member, ok := members[label]
+		if !ok || bytes.Equal(member, cborNull) || bytes.Equal(member, cborUndefined) {
+			continue
+		}
+
+		if !webauthncbor.IsByteString(member) {
+			return ErrUnsupportedKey.WithDetails(fmt.Sprintf("%s key parameter %d is not a byte string", keyType, label))
+		}
+	}
+
+	return nil
+}
+
 func validateOKPPublicKey(k *OKPPublicKeyData) error {
 	// The algorithm is gated before anything else, as [validateEC2PublicKey] gates its own. Without this an OKP key
 	// naming any algorithm at all is accepted and then verified with Ed25519 regardless of what it named, since
@@ -483,6 +524,12 @@ func validateOKPPublicKey(k *OKPPublicKeyData) error {
 		return ErrUnsupportedKey.WithDetails(fmt.Sprintf("OKP key x coordinate has invalid length %d, expected %d", len(k.XCoord), ed25519.PublicKeySize))
 	}
 
+	// A signature exists for a point of small order which verifies for any message, or for one message in every
+	// few, without knowledge of a private key. No honest authenticator generates such a key.
+	if ed25519HasSmallOrder(k.XCoord) {
+		return ErrUnsupportedKey.WithDetails("OKP key x coordinate is a point of small order")
+	}
+
 	return nil
 }
 
@@ -502,15 +549,8 @@ func validateEC2PublicKey(k *EC2PublicKeyData) error {
 		return ErrUnsupportedKey.WithDetails("EC2 key x or y coordinate has invalid length")
 	}
 
-	// A secp256k1 point is checked by the same parser which verification uses, so the two agree on what a valid
-	// key is. It additionally rejects a coordinate which is not reduced modulo the field prime, where the generic
-	// curve reduces it and reports the resulting point as valid.
 	if COSEAlgorithmIdentifier(k.Algorithm) == AlgES256K {
-		if _, err := secp256k1.ParsePubKey(secp256k1PointUncompressed(k)); err != nil {
-			return ErrUnsupportedKey.WithDetails("EC2 key point is not on curve")
-		}
-
-		return nil
+		return validateSecp256k1PublicKey(k)
 	}
 
 	x := new(big.Int).SetBytes(k.XCoord)
@@ -524,6 +564,12 @@ func validateEC2PublicKey(k *EC2PublicKeyData) error {
 }
 
 func validateRSAPublicKey(k *RSAPublicKeyData) (e int, err error) {
+	switch alg := COSEAlgorithmIdentifier(k.Algorithm); alg {
+	case AlgRS1, AlgRS256, AlgRS384, AlgRS512, AlgPS256, AlgPS384, AlgPS512:
+	default:
+		return e, ErrUnsupportedAlgorithm.WithDetails(fmt.Sprintf("RSA key has unsupported algorithm %s", alg))
+	}
+
 	n := new(big.Int).SetBytes(k.Modulus)
 	if n.Sign() <= 0 {
 		return e, ErrUnsupportedKey.WithDetails("RSA key contains zero or empty modulus")
@@ -537,8 +583,23 @@ func validateRSAPublicKey(k *RSAPublicKeyData) (e int, err error) {
 		return e, ErrUnsupportedKey.WithDetails(fmt.Sprintf("RSA key modulus size of %d bits exceeds the maximum of %d bits", n.BitLen(), rsaMaxModulusBits))
 	}
 
+	if n.Bit(0) == 0 {
+		return e, ErrUnsupportedKey.WithDetails("RSA key modulus is even")
+	}
+
 	if e, err = ParseRSAPublicKeyDataExponent(k); err != nil {
-		return e, ErrUnsupportedKey.WithDetails(fmt.Sprintf("RSA key contains invalid exponent: %v", err))
+		return 0, ErrUnsupportedKey.WithDetails(fmt.Sprintf("RSA key contains invalid exponent: %v", err))
+	}
+
+	// These are the bounds crypto/rsa places on a public exponent, so a key which is accepted here is one it will
+	// verify with. An exponent of 1 makes the signature its own message representative, and an even one cannot be
+	// the exponent of any RSA key.
+	if e < rsaMinExponent || e > rsaMaxExponent {
+		return 0, ErrUnsupportedKey.WithDetails(fmt.Sprintf("RSA key exponent %d is not between %d and %d", e, rsaMinExponent, rsaMaxExponent))
+	}
+
+	if e&1 == 0 {
+		return 0, ErrUnsupportedKey.WithDetails(fmt.Sprintf("RSA key exponent %d is even", e))
 	}
 
 	return e, nil

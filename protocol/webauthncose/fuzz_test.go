@@ -1,6 +1,7 @@
 package webauthncose
 
 import (
+	"bytes"
 	"crypto/ecdsa"
 	"crypto/ed25519"
 	"crypto/rsa"
@@ -11,9 +12,6 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
-
-	"github.com/go-webauthn/x/crypto/secp256k1"
-	"github.com/go-webauthn/x/encoding/asn1"
 
 	"github.com/go-webauthn/webauthn/protocol/webauthncbor"
 )
@@ -94,19 +92,7 @@ func FuzzDisplayPublicKey(f *testing.F) {
 			require.Equal(t, ed25519.PublicKey(k.XCoord), public)
 		case EC2PublicKeyData:
 			if COSEAlgorithmIdentifier(k.Algorithm) == AlgES256K {
-				info := pkixPublicKey{}
-
-				trailing, err := asn1.Unmarshal(block.Bytes, &info)
-
-				require.NoError(t, err)
-				require.Empty(t, trailing)
-				require.True(t, info.Algorithm.Algorithm.Equal(oidPublicKeyECDSA))
-				require.True(t, info.Algorithm.Parameters.Equal(oidNamedCurveSecp256k1))
-				require.Equal(t, secp256k1PointUncompressed(&k), info.PublicKey.Bytes)
-
-				_, err = secp256k1.ParsePubKey(info.PublicKey.Bytes)
-
-				require.NoError(t, err)
+				requireSecp256k1PKIX(t, &k, block.Bytes)
 
 				break
 			}
@@ -178,7 +164,7 @@ func fuzzSeedsCOSEKeys(tb testing.TB) (seeds [][]byte) {
 	okp := OKPPublicKeyData{
 		PublicKeyData: PublicKeyData{KeyType: int64(OctetKey), Algorithm: int64(AlgEdDSA)},
 		Curve:         int64(Ed25519),
-		XCoord:        make([]byte, 32),
+		XCoord:        append([]byte{0x58}, bytes.Repeat([]byte{0x66}, 31)...),
 	}
 
 	rsa := RSAPublicKeyData{
@@ -187,7 +173,7 @@ func fuzzSeedsCOSEKeys(tb testing.TB) (seeds [][]byte) {
 		Exponent:      []byte{0x01, 0x00, 0x01},
 	}
 
-	rsa.Modulus[0] = 0xc0
+	rsa.Modulus[0], rsa.Modulus[255] = 0xc0, 0x01
 
 	for _, key := range []any{okp, rsa, PublicKeyData{KeyType: int64(OctetKey), Algorithm: int64(AlgEdDSA)}} {
 		data, err := webauthncbor.Marshal(key)

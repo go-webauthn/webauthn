@@ -1,6 +1,7 @@
 package metadata
 
 import (
+	"context"
 	"crypto/x509"
 	"encoding/base64"
 	"errors"
@@ -41,6 +42,7 @@ type Decoder struct {
 	hook                     mapstructure.DecodeHookFunc
 	root                     string
 	ignoreEntryParsingErrors bool
+	revocationHardFail       bool
 }
 
 // Parse handles parsing of the raw JSON values of the metadata blob. Should be used after using [Decoder.Decode] or
@@ -115,7 +117,7 @@ func (d *Decoder) DecodeBytes(bytes []byte) (payload *PayloadJSON, err error) {
 		}
 
 		// The certificate chain MUST be verified to properly chain to the metadata TOC signing trust anchor.
-		if valid, err = validateChain(d.root, chain); !valid || err != nil {
+		if valid, err = validateChain(d.root, chain, d.revocationHardFail); !valid || err != nil {
 			return nil, err
 		}
 
@@ -187,7 +189,22 @@ func WithRootCertificate(value string) DecoderOption {
 	}
 }
 
-func validateChain(root string, chain []any) (bool, error) {
+// WithRevocationHardFail is a DecoderOption which rejects the metadata payload when the revocation status of a
+// certificate in the signing certificate chain can't be determined, for example because the certificate revocation list
+// is unreachable or is not signed by the issuer of the certificate in the verified chain. By default such a certificate
+// is treated as not revoked.
+//
+// The trust anchor is never checked for revocation, with or without this option, including when it signs the metadata
+// payload directly.
+func WithRevocationHardFail() DecoderOption {
+	return func(decoder *Decoder) (err error) {
+		decoder.revocationHardFail = true
+
+		return nil
+	}
+}
+
+func validateChain(root string, chain []any, hardfail bool) (bool, error) {
 	if len(chain) == 0 {
 		return false, errInvalidCertificateChain
 	}
@@ -236,19 +253,11 @@ func validateChain(root string, chain []any) (bool, error) {
 			return false, err
 		}
 
-		if err = validateChainCheckRevocation(intcert, errIntermediateCertRevoked); err != nil {
-			return false, err
-		}
-
 		ints.AddCert(intcert)
 	}
 
 	leafcert, err := mdsParseX509Certificate(encoded[0])
 	if err != nil {
-		return false, err
-	}
-
-	if err = validateChainCheckRevocation(leafcert, errLeafCertRevoked); err != nil {
 		return false, err
 	}
 
@@ -258,17 +267,40 @@ func validateChain(root string, chain []any) (bool, error) {
 		KeyUsages:     []x509.ExtKeyUsage{x509.ExtKeyUsageAny},
 	}
 
-	_, err = leafcert.Verify(opts)
+	var chains [][]*x509.Certificate
 
-	return err == nil, err
-}
-
-func validateChainCheckRevocation(cert *x509.Certificate, revokedErr error) error {
-	if revoked, ok := revoke.VerifyCertificate(cert); ok && revoked {
-		return revokedErr
+	if chains, err = leafcert.Verify(opts); err != nil {
+		return false, err
 	}
 
-	return nil
+	verified := chains[0]
+
+	for i := 1; i < len(verified)-1; i++ {
+		if err = validateChainCheckRevocation(verified[i], verified[i+1], errIntermediateCertRevoked, hardfail); err != nil {
+			return false, err
+		}
+	}
+
+	if len(verified) > 1 {
+		if err = validateChainCheckRevocation(verified[0], verified[1], errLeafCertRevoked, hardfail); err != nil {
+			return false, err
+		}
+	}
+
+	return true, nil
+}
+
+func validateChainCheckRevocation(cert, issuer *x509.Certificate, revokedErr error, hardfail bool) error {
+	revoked, ok, _ := revoke.VerifyCertificateWithIssuer(context.Background(), cert, issuer)
+
+	switch {
+	case !ok && hardfail:
+		return errCRLUnavailable
+	case ok && revoked:
+		return revokedErr
+	default:
+		return nil
+	}
 }
 
 func mdsParseX509Certificate(value string) (certificate *x509.Certificate, err error) {
