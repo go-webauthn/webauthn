@@ -11,6 +11,12 @@ const (
 	// ProductionMDSURL is the Production MDS URL.
 	ProductionMDSURL = "https://mds.fidoalliance.org"
 
+	// ProductionConvenienceMDSURL is the Production Convenience MDS URL. The payload served from this URL is decoded
+	// using the [ConveniencePayloadJSON] type.
+	//
+	// See: https://fidoalliance.org/specs/mds/fido-convenience-metadata-service-v1.0-ps-20250521.html
+	ProductionConvenienceMDSURL = "https://c-mds.fidoalliance.org"
+
 	// ConformanceMDSRoot is the root certificate for the MDS Conformance Suite.
 	//
 	// See: https://mds3.fido.tools/pki/MDS3ROOT.crt
