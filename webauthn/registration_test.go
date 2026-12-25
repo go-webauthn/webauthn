@@ -249,6 +249,89 @@ func TestBeginRegistration_Timeouts(t *testing.T) {
 	}
 }
 
+func TestBeginRegistration_TimeoutOption(t *testing.T) {
+	testCases := []struct {
+		name     string
+		timeout  int64
+		expected int64
+		err      string
+	}{
+		{
+			name:     "ShouldUseOptionTimeout",
+			timeout:  60000,
+			expected: 60000,
+		},
+		{
+			name:     "ShouldAcceptMaximumTimeout",
+			timeout:  maximumTimeout.Milliseconds(),
+			expected: maximumTimeout.Milliseconds(),
+		},
+		{
+			name:    "ShouldFailNegativeTimeout",
+			timeout: -1,
+			err:     "error generating credential creation: the timeout must not be negative but it is -1 milliseconds",
+		},
+		{
+			name:    "ShouldFailTimeoutAboveMaximum",
+			timeout: 4294967296,
+			err:     "error generating credential creation: the timeout must be at most 4294967295 milliseconds as it is sent to the client as an unsigned long but it is 4294967296 milliseconds",
+		},
+	}
+
+	begins := map[string]func(w *WebAuthn, user User, opts ...RegistrationOption) (*protocol.CredentialCreation, *SessionData, error){
+		"BeginRegistration": (*WebAuthn).BeginRegistration,
+		"BeginMediatedRegistration": func(w *WebAuthn, user User, opts ...RegistrationOption) (*protocol.CredentialCreation, *SessionData, error) {
+			return w.BeginMediatedRegistration(user, protocol.MediationConditional, opts...)
+		},
+	}
+
+	for _, tc := range testCases {
+		for name, begin := range begins {
+			t.Run(tc.name+"/"+name, func(t *testing.T) {
+				w, err := New(&Config{
+					RPID:          "example.com",
+					RPDisplayName: "Test Display Name",
+					RPOrigins:     []string{"https://example.com"},
+					Timeouts:      TimeoutsConfig{Registration: TimeoutConfig{Enforce: true}},
+				})
+				require.NoError(t, err)
+
+				opt := func(options *protocol.PublicKeyCredentialCreationOptions) error {
+					options.Timeout = int(tc.timeout)
+
+					return nil
+				}
+
+				if int64(int(tc.timeout)) != tc.timeout {
+					t.Skipf("timeout %d is not representable as an int on this platform", tc.timeout)
+				}
+
+				before := time.Now()
+
+				creation, session, err := begin(w, newTestUser(t), opt)
+
+				after := time.Now()
+
+				if tc.err != "" {
+					assert.Nil(t, creation)
+					assert.Nil(t, session)
+					assert.EqualError(t, err, tc.err)
+
+					return
+				}
+
+				require.NoError(t, err)
+				assert.Equal(t, tc.expected, int64(creation.Response.Timeout))
+
+				timeout := time.Millisecond * time.Duration(tc.expected)
+
+				assert.False(t, session.Expires.Before(before.Add(timeout)))
+				assert.False(t, session.Expires.After(after.Add(timeout)))
+			})
+		}
+	}
+}
+
 func TestBeginRegistration_EncodeUserIDAsString(t *testing.T) {
 	testCases := []struct {
 		name           string
@@ -294,6 +377,64 @@ func TestBeginRegistration_EncodeUserIDAsString(t *testing.T) {
 				_, ok := creation.Response.User.ID.(protocol.URLEncodedBase64)
 				assert.True(t, ok)
 			}
+		})
+	}
+}
+
+func TestBeginRegistration_EncodeUserIDAsStringInvalidUTF8(t *testing.T) {
+	testCases := []struct {
+		name           string
+		encodeAsString bool
+		userID         []byte
+		expected       string
+		err            string
+	}{
+		{
+			name:           "ShouldFailInvalidUTF8AsString",
+			encodeAsString: true,
+			userID:         []byte{0xff, 0xfe, 0x01},
+			err:            "error generating credential creation: the user id must be valid UTF-8 to be encoded as a string as the client would otherwise be given a different id to the one provided",
+		},
+		{
+			name:           "ShouldPassValidUTF8AsString",
+			encodeAsString: true,
+			userID:         []byte("müller"),
+			expected:       `"müller"`,
+		},
+		{
+			name:     "ShouldPassInvalidUTF8AsBase64",
+			userID:   []byte{0xff, 0xfe, 0x01},
+			expected: `"__4B"`,
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			w, err := New(&Config{
+				RPID:                 "example.com",
+				RPDisplayName:        "Test Display Name",
+				RPOrigins:            []string{"https://example.com"},
+				EncodeUserIDAsString: tc.encodeAsString,
+			})
+			require.NoError(t, err)
+
+			creation, session, err := w.BeginRegistration(&defaultUser{id: tc.userID})
+
+			if tc.err != "" {
+				assert.Nil(t, creation)
+				assert.Nil(t, session)
+				assert.EqualError(t, err, tc.err)
+
+				return
+			}
+
+			require.NoError(t, err)
+
+			data, err := json.Marshal(creation.Response.User.ID)
+			require.NoError(t, err)
+
+			assert.Equal(t, tc.expected, string(data))
+			assert.Equal(t, tc.userID, session.UserID)
 		})
 	}
 }
@@ -1017,6 +1158,11 @@ func TestBeginRegistrationUserHandleAfterOptions(t *testing.T) {
 			err:  "error generating credential creation: the user id must be a string, []byte, or protocol.URLEncodedBase64 but it has a type of int",
 		},
 		{
+			name: "ShouldRejectAnInvalidUTF8StringHandleSetByAnOptionWithoutStringEncoding",
+			opts: []RegistrationOption{withUserHandle("\xff\xfe")},
+			err:  "error generating credential creation: the user id must be valid UTF-8 to be encoded as a string as the client would otherwise be given a different id to the one provided",
+		},
+		{
 			name:     "ShouldRecordTheUsersHandleWithoutAnOption",
 			entity:   protocol.URLEncodedBase64(testUserID),
 			expected: []byte(testUserID),
@@ -1101,6 +1247,13 @@ func TestValidateFilteredCredential(t *testing.T) {
 			Flags:         NewCredentialFlags(flags),
 			Authenticator: Authenticator{AAGUID: b},
 		}
+	}
+
+	credentialWithFormat := func(aaguid uuid.UUID, format protocol.AttestationFormat) *Credential {
+		credential := credentialWith(aaguid, false)
+		credential.AttestationFormat = string(format)
+
+		return credential
 	}
 
 	testCases := []struct {
@@ -1217,6 +1370,50 @@ func TestValidateFilteredCredential(t *testing.T) {
 			},
 			credential: credentialWith(aaguidC, true),
 			err:        "Policy restriction prevented the operation from completing",
+		},
+		{
+			name:       "ShouldAllowNilAAGUIDWhenFilteringEmpty",
+			filtering:  &FilteringConfig{},
+			credential: &Credential{},
+		},
+		{
+			name:       "ShouldAllowEmptyAAGUIDWhenNotInPermitList",
+			filtering:  &FilteringConfig{PermittedAAGUIDs: []uuid.UUID{aaguidA}},
+			credential: &Credential{Authenticator: Authenticator{AAGUID: []byte{}}},
+		},
+		{
+			name:       "ShouldRejectEmptyAAGUIDWhenZeroAAGUIDProhibited",
+			filtering:  &FilteringConfig{ProhibitedAAGUIDs: []uuid.UUID{uuid.Nil}},
+			credential: &Credential{},
+			err:        "Policy restriction prevented the operation from completing",
+		},
+		{
+			name:       "ShouldAllowFIDOU2FClaimingAAGUIDNotInPermitList",
+			filtering:  &FilteringConfig{PermittedAAGUIDs: []uuid.UUID{aaguidA}},
+			credential: credentialWithFormat(aaguidC, protocol.AttestationFormatFIDOUniversalSecondFactor),
+		},
+		{
+			name:       "ShouldRejectFIDOU2FClaimingPermittedAAGUIDWhenZeroAAGUIDProhibited",
+			filtering:  &FilteringConfig{ProhibitedAAGUIDs: []uuid.UUID{uuid.Nil}},
+			credential: credentialWithFormat(aaguidA, protocol.AttestationFormatFIDOUniversalSecondFactor),
+			err:        "Policy restriction prevented the operation from completing",
+		},
+		{
+			name:       "ShouldAllowFIDOU2FClaimingProhibitedAAGUID",
+			filtering:  &FilteringConfig{ProhibitedAAGUIDs: []uuid.UUID{aaguidB}},
+			credential: credentialWithFormat(aaguidB, protocol.AttestationFormatFIDOUniversalSecondFactor),
+		},
+		{
+			name:       "ShouldRejectPackedProhibitedAAGUID",
+			filtering:  &FilteringConfig{ProhibitedAAGUIDs: []uuid.UUID{aaguidB}},
+			credential: credentialWithFormat(aaguidB, protocol.AttestationFormatPacked),
+			err:        "Policy restriction prevented the operation from completing",
+		},
+		{
+			name:       "ShouldRejectAAGUIDOfInvalidLength",
+			filtering:  &FilteringConfig{},
+			credential: &Credential{Authenticator: Authenticator{AAGUID: []byte{0x01}}},
+			err:        "Error reading the request data",
 		},
 	}
 
@@ -1418,6 +1615,21 @@ func TestBeginRegistrationOrigin(t *testing.T) {
 			expected: "https://b.example.com:443",
 		},
 		{
+			name:     "ShouldBindAConfiguredOriginWithATrailingSlash",
+			origin:   "https://b.example.com/",
+			expected: "https://b.example.com",
+		},
+		{
+			name:     "ShouldBindAConfiguredOriginWithAPathQueryAndFragment",
+			origin:   "https://user@b.example.com/path?x=1#y",
+			expected: "https://b.example.com",
+		},
+		{
+			name:   "ShouldRejectAnOriginWithATrailingSlashWhichIsNotConfigured",
+			origin: "https://c.example.com/",
+			err:    "error generating credential creation: the ceremony origin 'https://c.example.com/' must be one of the origins in the 'RPOrigins' configuration",
+		},
+		{
 			name:   "ShouldRejectAnOriginWhichIsNotConfigured",
 			origin: "https://c.example.com",
 			err:    "error generating credential creation: the ceremony origin 'https://c.example.com' must be one of the origins in the 'RPOrigins' configuration",
@@ -1476,6 +1688,7 @@ func TestCreateCredentialBoundOrigin(t *testing.T) {
 		name            string
 		responseOrigin  string
 		sessionOrigin   string
+		bindOrigin      string
 		rpOpaqueOrigins []string
 		err             string
 	}{
@@ -1496,6 +1709,16 @@ func TestCreateCredentialBoundOrigin(t *testing.T) {
 			responseOrigin:  originOpaque,
 			sessionOrigin:   originVector,
 			rpOpaqueOrigins: []string{originOpaque},
+		},
+		{
+			name:       "ShouldAcceptTheOriginWhenBoundWithATrailingSlash",
+			bindOrigin: originVector + "/",
+		},
+		{
+			name:           "ShouldRejectATrailingSlashWhenBoundWithATrailingSlash",
+			responseOrigin: originVector + "/",
+			bindOrigin:     originVector + "/",
+			err:            "Error validating origin",
 		},
 	}
 
@@ -1521,6 +1744,7 @@ func TestCreateCredentialBoundOrigin(t *testing.T) {
 			w := &WebAuthn{
 				Config: &Config{
 					RPID:            "example.org",
+					RPDisplayName:   "Test",
 					RPOrigins:       []string{originVector, originOther},
 					RPOpaqueOrigins: tc.rpOpaqueOrigins,
 				},
@@ -1531,6 +1755,14 @@ func TestCreateCredentialBoundOrigin(t *testing.T) {
 				Origin:     tc.sessionOrigin,
 				UserID:     userID,
 				CredParams: []protocol.CredentialParameter{{Type: protocol.PublicKeyCredentialType, Algorithm: webauthncose.AlgES256}},
+			}
+
+			if tc.bindOrigin != "" {
+				_, begun, err := w.BeginRegistration(&defaultUser{id: userID}, WithRegistrationOrigin(tc.bindOrigin))
+				require.NoError(t, err)
+				require.Equal(t, originVector, begun.Origin)
+
+				session.Origin = begun.Origin
 			}
 
 			credential, err := w.CreateCredential(&defaultUser{id: userID}, session, parsedResponse)
@@ -1601,6 +1833,26 @@ func TestBeginRegistrationOptionError(t *testing.T) {
 	assert.EqualError(t, err, "error applying registration option: boom")
 }
 
+func TestBeginRegistrationEmptyCredentialParameters(t *testing.T) {
+	testCases := []struct {
+		name string
+		have []protocol.CredentialParameter
+	}{
+		{"ShouldFailNil", nil},
+		{"ShouldFailEmpty", []protocol.CredentialParameter{}},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			creation, session, err := newTestWebAuthn(t).BeginRegistration(newTestUser(t), WithCredentialParameters(tc.have))
+
+			assert.Nil(t, creation)
+			assert.Nil(t, session)
+			assert.EqualError(t, err, "error generating credential creation: at least one credential parameter must be provided")
+		})
+	}
+}
+
 func TestBeginRegistration_StoresSessionExtensions(t *testing.T) {
 	w, err := New(&Config{RPID: "example.com", RPDisplayName: "Test", RPOrigins: []string{"https://example.com"}})
 	require.NoError(t, err)
@@ -1616,6 +1868,50 @@ func TestBeginRegistration_StoresSessionExtensions(t *testing.T) {
 		Requested: []string{protocol.ExtensionCredProps, protocol.ExtensionLargeBlob},
 		LargeBlob: protocol.LargeBlobSupportRequired,
 	}, session.Extensions)
+}
+
+func TestBeginRegistrationValidatesExtensionsAfterOptions(t *testing.T) {
+	testCases := []struct {
+		name string
+		have protocol.AuthenticationExtensions
+		err  string
+	}{
+		{"ShouldRejectUnknownPolicy", protocol.AuthenticationExtensions{CredentialProtectionPolicy: "bogus"}, "is not a known credential protection policy"},
+		{"ShouldRejectEnforceWithoutPolicy", protocol.AuthenticationExtensions{EnforceCredentialProtectionPolicy: true}, "requires the \"credentialProtectionPolicy\" extension"},
+		{"ShouldRejectAuthenticationExtension", protocol.AuthenticationExtensions{GetCredBlob: true}, "is an authentication extension but was provided for a registration ceremony"},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			opt := func(cco *protocol.PublicKeyCredentialCreationOptions) error {
+				cco.Extensions = tc.have
+
+				return nil
+			}
+
+			creation, session, err := newTestWebAuthn(t).BeginRegistration(newTestUser(t), opt)
+
+			assert.Nil(t, creation)
+			assert.Nil(t, session)
+			assert.ErrorContains(t, err, "error generating credential creation: ")
+			assert.ErrorContains(t, err, tc.err)
+		})
+	}
+
+	t.Run("ShouldAcceptUnknownLargeBlobSupport", func(t *testing.T) {
+		opt := func(cco *protocol.PublicKeyCredentialCreationOptions) error {
+			cco.Extensions = protocol.AuthenticationExtensions{LargeBlob: protocol.LargeBlobInputs{Support: "nope"}}
+
+			return nil
+		}
+
+		creation, session, err := newTestWebAuthn(t).BeginRegistration(newTestUser(t), opt)
+
+		require.NoError(t, err)
+		require.NotNil(t, creation)
+		require.NotNil(t, session)
+		assert.Equal(t, protocol.LargeBlobSupport("nope"), session.Extensions.LargeBlob)
+	})
 }
 
 func TestBeginRegistrationAppIDExcludePruning(t *testing.T) {
@@ -1731,6 +2027,32 @@ func TestCreateCredentialAcceptsSolicitedExtensionOutput(t *testing.T) {
 	assert.True(t, *credential.Extensions.RK)
 }
 
+func TestCreateCredentialRecordsIgnoredCredBlob(t *testing.T) {
+	testCases := []struct {
+		name     string
+		session  protocol.SessionExtensions
+		expected *bool
+	}{
+		{"ShouldRecordNotStoredWhenRequested", protocol.SessionExtensions{Requested: []string{protocol.ExtensionCredBlob}, CredBlob: true}, ptr(false)},
+		{"ShouldRecordNothingWhenNotRequested", protocol.SessionExtensions{}, nil},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			w, session, response := newRegistrationFixture(t)
+
+			session.Extensions = tc.session
+
+			credential, err := w.CreateCredential(newTestUser(t), session, response)
+
+			require.NoError(t, err)
+			require.NotNil(t, credential)
+
+			assert.Equal(t, tc.expected, credential.Extensions.CredBlobSet)
+		})
+	}
+}
+
 func testRegDecodeHex(t *testing.T, s string) []byte {
 	t.Helper()
 
@@ -1793,22 +2115,41 @@ func newRegistrationFixture(t *testing.T) (w *WebAuthn, session SessionData, res
 	return w, session, response
 }
 
-func TestCreateCredentialRejectsUnhonouredCredentialProtectionPolicy(t *testing.T) {
-	// End to end cover for the authenticator extension output check: the session required enforcement, and this
-	// authenticator's data carries no extension outputs at all, so it cannot have honoured the policy.
-	w, session, response := newRegistrationFixture(t)
-
-	session.Extensions = protocol.SessionExtensions{
-		Requested:                         []string{protocol.ExtensionCredentialProtectionPolicy},
-		CredentialProtectionPolicy:        protocol.CredentialProtectionPolicyUserVerificationRequired,
-		EnforceCredentialProtectionPolicy: true,
+func TestCreateCredentialCredentialProtectionPolicyNotReported(t *testing.T) {
+	testCases := []struct {
+		name   string
+		policy protocol.CredentialProtectionPolicy
+		err    string
+	}{
+		{"ShouldAcceptUserVerificationOptional", protocol.CredentialProtectionPolicyUserVerificationOptional, ""},
+		{"ShouldRejectUserVerificationOptionalWithCredentialIDList", protocol.CredentialProtectionPolicyUserVerificationOptionalWithCredentialIDList, "did not report the policy"},
+		{"ShouldRejectUserVerificationRequired", protocol.CredentialProtectionPolicyUserVerificationRequired, "did not report the policy"},
 	}
 
-	credential, err := w.CreateCredential(newTestUser(t), session, response)
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			w, session, response := newRegistrationFixture(t)
 
-	assert.Nil(t, credential)
-	assert.ErrorContains(t, err, "credentialProtectionPolicy")
-	assert.ErrorContains(t, err, "did not report the policy")
+			session.Extensions = protocol.SessionExtensions{
+				Requested:                         []string{protocol.ExtensionCredentialProtectionPolicy},
+				CredentialProtectionPolicy:        tc.policy,
+				EnforceCredentialProtectionPolicy: true,
+			}
+
+			credential, err := w.CreateCredential(newTestUser(t), session, response)
+
+			if tc.err == "" {
+				require.NoError(t, err)
+				assert.NotNil(t, credential)
+
+				return
+			}
+
+			assert.Nil(t, credential)
+			assert.ErrorContains(t, err, "credentialProtectionPolicy")
+			assert.ErrorContains(t, err, tc.err)
+		})
+	}
 }
 
 func TestCreateCredentialPropagatesFilteringFailure(t *testing.T) {
@@ -1832,7 +2173,7 @@ func TestCreateCredentialPropagatesFilteringFailure(t *testing.T) {
 }
 
 func TestBeginMediatedRegistrationRejectsInvalidConfig(t *testing.T) {
-	// The configuration is validated lazily on first use, so a WebAuthn built without New must fail the ceremony
+	// The configuration is validated on every use, so a WebAuthn built without New must fail the ceremony
 	// rather than emitting creation options derived from an incomplete configuration.
 	w := &WebAuthn{Config: &Config{}}
 
