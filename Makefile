@@ -1,4 +1,4 @@
-.PHONY: docs fuzz help install-pkgsite
+.PHONY: docs fuzz help install-pkgsite interop interop-rp
 
 PORT     ?= 3030
 FUZZTIME ?= 30s
@@ -10,6 +10,8 @@ help:
 	@echo "  docs             Launch pkgsite on port $(PORT)"
 	@echo "  fuzz             Run every fuzz target for FUZZTIME each (currently $(FUZZTIME))"
 	@echo "  install-pkgsite  Install pkgsite"
+	@echo "  interop          Run the browser interop tests (manual only, see interop/README.md)"
+	@echo "  interop-rp       Serve the interop Relying Party for testing by hand"
 
 release:
 	conventional-changelog -i CHANGELOG.md -o CHANGELOG.md -p angular -r 2
@@ -45,3 +47,11 @@ fuzz:
 			go test -run '^$$' -fuzz "^$$target$$" -fuzztime '$(FUZZTIME)' -timeout 0 "$$pkg" || exit 1; \
 		done; \
 	done
+
+# These live in their own module so that neither `go test ./...` nor CI runs them, and so that their dependencies stay
+# out of the go.mod of the library.
+interop:
+	cd interop && go test -count=1 -v ./...
+
+interop-rp:
+	cd interop && go run ./cmd/rp
